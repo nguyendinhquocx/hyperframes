@@ -11,6 +11,8 @@ import { swallow } from "./diagnostics";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   EDITING_CONNECT,
+  PAGE_LEFT,
+  PAGE_SHOWN,
   EDITING_PROTOCOL_VERSION,
   EDITING_REQUEST_KINDS,
   EDITING_REQUEST_TIMEOUT_MS,
@@ -38,6 +40,7 @@ import { layersOf } from "./editingLayers";
 import { drawDrafts } from "./editingDraft";
 import { clearDragChrome } from "./editing/dragChrome";
 import { stopWatchingGeometry, watchGeometry } from "./editing/watchGeometry";
+import { stopWatchingPointer, watchPointer } from "./editing/watchPointer";
 import { maxZIndex } from "./editing/maxZIndex";
 import { gestureBase, gestureStart } from "./editingGestureStart";
 import { gsapSnapshot } from "./editing/gsapSnapshot";
@@ -313,6 +316,7 @@ const HANDLERS: Handlers = {
   "color-grading-previews": colorGradingPreviews,
   "color-grading-playback": colorGradingPlayback,
   "watch-geometry": (params, port) => watchGeometry(port, params, EDITING_PROTOCOL_VERSION),
+  "watch-pointer": (params, port) => watchPointer(port, params, EDITING_PROTOCOL_VERSION),
   "audio-meter": (params) => audioMeter(params, window.__hf?.audioMeter),
   "document-markup": documentMarkup,
   "set-audio-group-attribute": setAudioGroupAttribute,
@@ -421,6 +425,34 @@ const waiting = portMap<true>();
 let takeAtLoad: (port: MessagePort) => void = (port) => waiting.set(port, true);
 let stopAtLoad: (() => void) | null = null;
 
+export function announcePageLife(parent = parentAtLoad): () => void {
+  if (!parent || parent === window) return () => {};
+  const page = crypto.randomUUID?.() ?? String(performance.timeOrigin + Math.random());
+  const post = (type: string) => {
+    try {
+      parent.postMessage({ source: "hf-preview", type, page }, "*");
+    } catch {}
+  };
+  post(PAGE_SHOWN);
+  let gone = false;
+  const left = () => {
+    if (gone) return;
+    gone = true;
+    post(PAGE_LEFT);
+  };
+  const going = ["beforeunload", "pagehide"] as const;
+  for (const type of going) window.addEventListener(type, left, { capture: true });
+  const root = document.documentElement;
+  const replaced = new MutationObserver(() => {
+    if (document.documentElement !== root) left();
+  });
+  replaced.observe(document, { childList: true });
+  return () => {
+    for (const type of going) window.removeEventListener(type, left, { capture: true });
+    replaced.disconnect();
+  };
+}
+
 export function listenForEditingConnect(): void {
   if (!parentAtLoad || stopAtLoad) return;
   stopAtLoad = listenForConnects(parentAtLoad, (port) => takeAtLoad(port));
@@ -455,6 +487,7 @@ export function installEditingAgent(parent?: Window): {
       keyWatches.clear();
       listenForKeys(false);
       stopWatchingGeometry();
+      stopWatchingPointer();
       endTextEdit();
       for (const expire of [...pendingPresentedWaits]) expire();
       resetCanvasKeys(true);

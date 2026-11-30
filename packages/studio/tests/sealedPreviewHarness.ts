@@ -75,13 +75,6 @@ function holdReplies() {
   w.__neverAnswer = false;
   w.__refusals = 0;
   const own = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage")!;
-  // The hello a client connects with is its channel coming up, not a request a test holds or counts.
-  const connects = new WeakMap<MessagePort, unknown>();
-  const connectsWith = (port: MessagePort, request: { id?: unknown; kind?: string } | null) => {
-    if (request?.kind !== "hello" || connects.has(port)) return false;
-    connects.set(port, request.id);
-    return true;
-  };
   // A request of a swallowed kind never reaches the frame; the test answers it as the frame would.
   const post = MessagePort.prototype.postMessage;
   MessagePort.prototype.postMessage = function (
@@ -90,7 +83,6 @@ function holdReplies() {
     ...rest: never[]
   ) {
     const request = data as { v?: unknown; id?: unknown; kind?: string } | null;
-    if (connectsWith(this, request)) return post.call(this, data, ...rest);
     if (typeof request?.id === "number") w.__posted++;
     if (typeof request?.id !== "number" || !w.__swallow.has(request.kind ?? ""))
       return post.call(this, data, ...rest);
@@ -128,7 +120,7 @@ function holdReplies() {
       };
       own.set!.call(this, (event: MessageEvent) => {
         const reply = typeof event.data?.id === "number";
-        if (!reply || connects.get(this) === event.data.id) return handler?.call(this, event);
+        if (!reply) return handler?.call(this, event);
         if (!w.__hold) return deliver(event.data);
         w.__held.push((result) =>
           deliver(result === undefined ? event.data : { ...event.data, result }),
@@ -138,13 +130,17 @@ function holdReplies() {
   });
 }
 
-/** Opens the preview in Studio's page; the plugin request waits until `release`; a `scripts` URL gets its script. */
+const BLANK_PAGE = "<!doctype html><html><body></body></html>";
+
+/** Opens the preview in Studio's page; the plugin request waits until `release`; a `scripts` URL gets its script.
+ * With `origin`, Studio's page is served from there, as Studio is, instead of about:blank. */
 export async function openPreview(
   browser: Browser,
   studioBundle: string,
   html: string,
   mode: string,
   scripts: Record<string, string> = {},
+  origin?: string,
 ) {
   const page: Page = await browser.newPage();
   const plugin = readFileSync(require.resolve("gsap/dist/MotionPathPlugin.min.js"), "utf8");
@@ -155,6 +151,8 @@ export async function openPreview(
   const pluginRequested = new Promise<void>((resolve) => (markRequested = resolve));
   await page.setRequestInterception(true);
   page.on("request", (request) => {
+    if (origin && request.url() === `${origin}/`)
+      return void request.respond({ status: 200, contentType: "text/html", body: BLANK_PAGE });
     const script = scripts[request.url()];
     if (script !== undefined)
       return void request.respond({ status: 200, contentType: "text/javascript", body: script });
@@ -174,7 +172,8 @@ export async function openPreview(
         body: status === 200 ? plugin : "",
       });
   };
-  await page.setContent("<!doctype html><html><body></body></html>");
+  if (origin) await page.goto(`${origin}/`);
+  else await page.setContent(BLANK_PAGE);
   await page.evaluate(holdReplies);
   await page.evaluate(studioBundle);
   await page.evaluate(

@@ -281,7 +281,12 @@ import {
   type VideoLayerPlan,
 } from "./render/videoLayerPassthroughPlan.js";
 import { runAudioStage } from "./render/stages/audioStage.js";
-import { inspectDiskCaptureHeadroom, runCaptureStage } from "./render/stages/captureStage.js";
+import {
+  calibratedDiskCaptureFits,
+  freeDiskBytesAt,
+  inspectDiskCaptureHeadroom,
+  runCaptureStage,
+} from "./render/stages/captureStage.js";
 import {
   type CaptureStreamingStageResult,
   resolveCaptureStallTimeoutMs,
@@ -870,6 +875,9 @@ export interface RenderJob extends Partial<ReferenceBackgroundResult> {
 export type ProgressCallback = (job: RenderJob, message: string) => void | Promise<void>;
 
 export class RenderQualityError extends Error {
+  /** Set only when the composition's own script threw: rendering it again fails the same way. */
+  readonly code?: "COMPOSITION_SCRIPT_FAILED";
+
   constructor(readonly warnings: readonly RenderWarning[]) {
     super(
       `Render blocked by ${warnings.length} correctness warning${warnings.length === 1 ? "" : "s"}:\n` +
@@ -878,6 +886,10 @@ export class RenderQualityError extends Error {
           .join("\n"),
     );
     this.name = "RenderQualityError";
+    const failed = warnings.filter((warning) => warning.code === "sub_timeline_script_failure");
+    if (failed.length > 0 && failed.every((warning) => warning.details?.scriptThrew === true)) {
+      this.code = "COMPOSITION_SCRIPT_FAILED";
+    }
   }
 }
 
@@ -4048,6 +4060,7 @@ async function executeRenderPipeline(input: {
     // all, while the renderer composites their extracted frames separately.
     // Set once the route is known (HDR just below, layered after page-side compositing is decided).
     let routePageMotionBlur: CaptureOptions["pageMotionBlur"];
+    let screenshotRetries = 0;
     const buildCaptureOptions = (): CaptureOptions => ({
       ...captureOptions,
       recordReferenceBackground,
@@ -4088,6 +4101,10 @@ async function executeRenderPipeline(input: {
           chromeGpuProcessSeenLastSample: stats.gpuProcessSeenLastSample,
           chromeMemorySamples: stats.samples,
         });
+      },
+      onScreenshotRetry: () => {
+        screenshotRetries += 1;
+        updateCaptureObservability({ screenshotRetries });
       },
     });
     const buildPrepCaptureOptions = () => stopPrepSessionOnScriptFailure(buildCaptureOptions());
@@ -4867,6 +4884,33 @@ async function executeRenderPipeline(input: {
       // set the kill switch — i.e. exactly the population the Phase 1b flip
       // would move. Observability-only, no log noise on the default path.
       updateCaptureObservability({ captureParallelStream: "eligible_off" });
+    }
+
+    // Frames that will not fit on disk stream into the encoder on one worker instead, decided here
+    // once: past this point a disk shortfall can only fail the render.
+    const forcedParallelStream = deParallelStreamForced || captureParallelStreamForced;
+    if (
+      workerCount > 1 &&
+      captureCalibration !== undefined &&
+      !captureParallelStreamArgs.layeredOrEffectRoute &&
+      !explainStreamingEncodeGate(
+        cfg,
+        outputFormat,
+        workerCount,
+        job.duration,
+        forcedParallelStream,
+      ).enabled &&
+      explainStreamingEncodeGate(cfg, outputFormat, 1, job.duration).enabled &&
+      !calibratedDiskCaptureFits(captureCalibration.samples, totalFrames, freeDiskBytesAt(workDir))
+    ) {
+      log.info(
+        `[Render] ${workerCount}-worker capture would store more frames than the disk has room for; ` +
+          "streaming them into the encoder on one worker instead.",
+      );
+      observability.checkpoint("worker_resolution", "disk lacks room; streaming on one worker", {
+        workerCount,
+      });
+      workerCount = 1;
     }
 
     if (workerCount > 1 && probeSession) {

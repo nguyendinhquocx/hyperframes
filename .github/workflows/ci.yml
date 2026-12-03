@@ -20,13 +20,10 @@ on:
         type: boolean
         default: false
   pull_request:
-    # `edited` is required so the workflow re-fires when a PR's base ref is
-    # set back to `main` after a Graphite stack restack momentarily flips
-    # the base off of `main`. Without it, `pull_request` triggers are not
-    # re-evaluated on `base_ref_changed`, leaving required checks skipped
-    # for that head SHA forever.
+    # Any base, so a PR stacked on another PR's branch runs the same checks. `edited` re-fires
+    # them when a restack changes the base: `pull_request` triggers are not re-evaluated on
+    # `base_ref_changed`, which would leave required checks skipped for that head SHA.
     types: [opened, synchronize, reopened, edited]
-    branches: [main]
   push:
     branches: [main]
 
@@ -564,8 +561,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Install FFmpeg for integration tests
-        if: matrix.lane == 'integration'
+      # Both lanes: a unit test that needs FFmpeg skips itself without it, and a skipped test proves nothing.
+      - name: Install FFmpeg
         uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
       - run: bash scripts/ci/install-workspace-dependencies.sh

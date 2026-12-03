@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { type BigIntStats, existsSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { stat as statAsync, utimes } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { rm, stat as statAsync, utimes, writeFile } from "node:fs/promises";
 import os, { availableParallelism, totalmem } from "node:os";
 import {
   basename,
@@ -116,9 +116,9 @@ function pieceSecret(): string {
   return UNSIGNED_PIECE_SECRET;
 }
 
-function unguessablePiecePrefix(cacheDir: string, stem: string, version: string): string {
+function unguessablePiecePrefix(cacheDir: string, stem: string): string {
   const tag = createHmac("sha256", pieceSecret())
-    .update(`proxy-picture-piece\n${stem}\n${version}`)
+    .update(`proxy-picture-piece\n${stem}`)
     .digest("hex")
     .slice(0, 32);
   return join(cacheDir, `${CHUNK_PREFIX}${stem}-${tag}-`);
@@ -245,7 +245,7 @@ async function canonicalizeProxySource(
   return { projectDir: real, sourcePath };
 }
 
-/** The copy for this source: the one at its fast name, the one its fast index names, or where a new one goes. */
+/** The copy for this source: the one at its fast name, the one its fast index names, or that fast name when none is. */
 async function getCanonicalProxyCachePath(
   source: CanonicalProxySource,
   checked: string,
@@ -467,10 +467,10 @@ function forget(job: ProxyJob): void {
   if (inFlight.get(job.cachePath)?.job === job) inFlight.delete(job.cachePath);
 }
 
-const stagedInputs = new Set<string>();
+const pathsInUse = new Set<string>();
 
 function maintainProxyCache(cacheDir: string, staleTempMs?: number, justServed?: string): void {
-  const protectedPaths = new Set([...inFlight.keys(), ...stillsInFlight.keys(), ...stagedInputs]);
+  const protectedPaths = new Set([...inFlight.keys(), ...stillsInFlight.keys(), ...pathsInUse]);
   if (justServed) protectedPaths.add(justServed);
   try {
     cleanupProxyCache(cacheDir, { protectedPaths, staleTempMs });
@@ -730,7 +730,7 @@ async function encodeInChunks(
           doneSeconds += range.lengthSeconds;
           onDone(doneSeconds);
         } finally {
-          if (existsSync(pieceTemp)) unlinkSync(pieceTemp);
+          await rm(pieceTemp, { force: true });
         }
       } finally {
         gate.release();
@@ -748,7 +748,7 @@ async function encodeInChunks(
   if (failure !== undefined) throw failure;
   const listPath = join(dirname(tempPath), `${basename(tempPath, extension)}.txt`);
   try {
-    writeFileSync(
+    await writeFile(
       listPath,
       concatListText(
         pieces.map((piece, index) => ({
@@ -760,7 +760,7 @@ async function encodeInChunks(
     await concat(listPath, tempPath);
   } catch (error) {
     if (signal.aborted) throw error;
-    removeAll(pieces);
+    await removeAll(pieces);
     if (pending.length === ranges.length) throw error;
     return await encodeInChunks(
       ranges,
@@ -774,9 +774,9 @@ async function encodeInChunks(
       onDone,
     );
   } finally {
-    rmSync(listPath, { force: true });
+    await rm(listPath, { force: true });
   }
-  removeAll(pieces);
+  await removeAll(pieces);
 }
 
 // A piece left by an earlier run is made again if it runs short; if the join refuses one, all are.
@@ -806,9 +806,7 @@ async function keptPieces(
   return kept;
 }
 
-const removeAll = (paths: string[]) => {
-  for (const path of paths) if (existsSync(path)) unlinkSync(path);
-};
+const removeAll = (paths: string[]) => Promise.all(paths.map((path) => rm(path, { force: true })));
 
 const KEYFRAME_EVERY_SECOND_ARGS = ["-force_key_frames", "expr:gte(t,n_forced*1)"];
 // Fixed recipe; changing either array means bumping PROXY_PARAMS_VERSION.
@@ -1148,7 +1146,7 @@ async function copyInPieces(ranges: ChunkRange[], outputPath: string, copy: Piec
     );
     if (withSound) await addSoundFromSource(copy, picturePath, outputPath);
   } finally {
-    if (withSound) rmSync(picturePath, { force: true });
+    if (withSound) await rm(picturePath, { force: true });
   }
 }
 
@@ -1195,7 +1193,7 @@ async function addSoundFromSource(
       signal,
     );
   } finally {
-    rmSync(soundPath, { force: true });
+    await rm(soundPath, { force: true });
   }
 }
 
@@ -1317,7 +1315,7 @@ async function transcodeToCache(
       cacheDir,
       `.in-${process.pid}-${randomUUID()}-${parse(cachePath).name}${extname(absoluteSourcePath)}`,
     );
-    stagedInputs.add(checkedPath);
+    pathsInUse.add(checkedPath);
     let copied: StagedCopy | null = null;
     try {
       copied = await copyCheckedSource(
@@ -1342,9 +1340,16 @@ async function transcodeToCache(
         contentKey,
       );
       if (made) return made;
+      const filed = async () => {
+        if (contentIndex) {
+          await writeCopyIndex(contentIndex, target);
+          await writeCopyIndex(fastIndexPath(cachePath), target);
+        }
+        return target;
+      };
       const chunks = {
         projectDir,
-        prefix: unguessablePiecePrefix(cacheDir, parse(target).name, job.version),
+        prefix: unguessablePiecePrefix(cacheDir, parse(target).name),
       };
       const release = await acquireCopyLock(
         target,
@@ -1358,10 +1363,11 @@ async function transcodeToCache(
           : error;
       });
       if (!release) {
-        if (copyMade(target)) return target;
+        if (copyMade(target)) return await filed();
         throw new ProxyTranscodeError("the copy is not a plain file in the cache", null, "");
       }
       const tempPath = join(cacheDir, `.tmp-${randomUUID()}-${basename(target)}`);
+      pathsInUse.add(target);
       try {
         await runFfmpeg(
           {
@@ -1383,20 +1389,21 @@ async function transcodeToCache(
           () => (job.background || isPlaybackActive()) && !job.priority,
         );
         await renameWithRetryAsync(tempPath, target);
-        if (contentIndex) await writeCopyIndex(contentIndex, target);
+        await filed();
         maintainProxyCache(cacheDir);
         return target;
       } finally {
         // No partial files: if anything above threw, remove what ffmpeg wrote under the temp name.
-        if (existsSync(tempPath)) unlinkSync(tempPath);
+        await rm(tempPath, { force: true });
+        pathsInUse.delete(target);
         release();
       }
     } finally {
-      stagedInputs.delete(checkedPath);
+      pathsInUse.delete(checkedPath);
       try {
         await copied?.close();
       } finally {
-        rmSync(checkedPath, { force: true });
+        await rm(checkedPath, { force: true });
       }
     }
   } finally {
@@ -1405,8 +1412,8 @@ async function transcodeToCache(
 }
 
 /**
- * Where a new copy goes, and a copy already made for it. A copy made without the Windows lock never answers for, or
- * from, a lock-verified one: it has its own name and no content index.
+ * Where a new copy goes (named by its bytes, so its pieces carry over to another path), and one already made. A copy
+ * made without the Windows lock never answers for, or from, a lock-verified one: own name, no content index.
  */
 async function copyTarget(
   projectDir: string,
@@ -1414,8 +1421,9 @@ async function copyTarget(
   staged: StagedCopy,
   contentKey: string,
 ): Promise<{ target: string; contentIndex: string | null; made: string | null }> {
+  const contentPath = join(dirname(cachePath), `${contentKey}${extname(cachePath)}`);
   if (staged.unlocked) {
-    const target = unlockedCopyPath(cachePath);
+    const target = unlockedCopyPath(contentPath);
     return {
       target,
       contentIndex: null,
@@ -1425,7 +1433,7 @@ async function copyTarget(
   const contentIndex = contentIndexPath(dirname(cachePath), contentKey);
   const made = await readCopyIndex(projectDir, contentIndex);
   if (made) await writeCopyIndex(fastIndexPath(cachePath), made);
-  return { target: cachePath, contentIndex, made };
+  return { target: contentPath, contentIndex, made };
 }
 
 /** Another 64-hex name in the same folder, so the cache's sweeps and piece names still fit it. */
@@ -1747,7 +1755,7 @@ async function makeStill(
     await spawnFfmpeg(ffmpegPath, args, TRANSCODE_STALL_MS, signal);
     await renameWithRetryAsync(tempPath, cachePath);
   } finally {
-    rmSync(tempPath, { force: true });
+    await rm(tempPath, { force: true });
   }
   maintainProxyCache(dirname(cachePath), undefined, cachePath);
   return cachePath;

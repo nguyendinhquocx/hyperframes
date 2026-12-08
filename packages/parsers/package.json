@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/parsers",
-  "version": "0.10.17",
+  "version": "0.10.23",
   "repository": {
     "type": "git",
     "url": "https://github.com/heygen-com/hyperframes",
@@ -87,6 +87,12 @@
       "node": "./dist/assets.js",
       "import": "./src/assets.ts",
       "types": "./src/assets.ts"
+    },
+    "./url-path": {
+      "bun": "./src/utils/urlPath.ts",
+      "node": "./dist/urlPath.js",
+      "import": "./src/utils/urlPath.ts",
+      "types": "./src/utils/urlPath.ts"
     },
     "./css-url-scans": {
       "bun": "./src/cssUrlScans.ts",
@@ -266,6 +272,11 @@
         "import": "./dist/assets.js",
         "types": "./dist/assets.d.ts",
         "default": "./dist/assets.js"
+      },
+      "./url-path": {
+        "import": "./dist/urlPath.js",
+        "types": "./dist/urlPath.d.ts",
+        "default": "./dist/urlPath.js"
       },
       "./css-url-scans": {
         "import": "./dist/cssUrlScans.js",

@@ -39,6 +39,7 @@ import {
   readPreviewFrameShape,
   watchMediaFetches,
 } from "./playbackHealth";
+import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
 import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
@@ -138,6 +139,7 @@ import {
   standInCaptureStill,
   showStillWhenDue,
   decideFileTurn,
+  heldReason,
   playsItsFileUntilCopy,
   describeVideoSources,
   levelsWithLighterCopies,
@@ -2686,7 +2688,11 @@ export function initSandboxRuntimeModular(): void {
   const volumeKeyframeCache = new WeakMap<HTMLMediaElement, VolumeKeyframe[]>();
   const passMovers = (): (() => VolumeMovers) => {
     let movers: VolumeMovers | undefined;
-    return () => (movers ??= volumeMoversOf(state.capturedTimeline ?? {}));
+    return () =>
+      (movers ??= volumeMoversOf(
+        state.capturedTimeline ?? {},
+        document.querySelectorAll<HTMLMediaElement>("audio, video"),
+      ));
   };
 
   const scheduleMetadataDurationHydration = () => {
@@ -4002,6 +4008,7 @@ export function initSandboxRuntimeModular(): void {
   });
   runtimeCleanupCallbacks.push(watchAudioLoadErrors(document));
   runtimeCleanupCallbacks.push(watchMediaFetches(document));
+  runtimeCleanupCallbacks.push(watchMediaErrors(document));
 
   let lastVisibilityPassSeconds: number | null = null;
   const syncMediaForCurrentState = (timingRevision?: number, onlyReloaded?: HTMLMediaElement) => {
@@ -6419,7 +6426,13 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
-  type HoldWithoutData = { src: string; buffered: number; sinceMs: number; checkedTick: number };
+  type HoldWithoutData = {
+    src: string;
+    buffered: number;
+    sinceMs: number;
+    checkedTick: number;
+    gaveUp?: boolean;
+  };
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
     const now = performance.now();
@@ -6431,7 +6444,7 @@ export function initSandboxRuntimeModular(): void {
       hold !== undefined &&
       hold.src === el.currentSrc &&
       buffered <= hold.buffered &&
-      hold.checkedTick >= transportTickCount - 1;
+      (hold.gaveUp === true || hold.checkedTick >= transportTickCount - 1);
     if (!heldLastTick) {
       holdsWithoutData.set(el, {
         src: el.currentSrc,
@@ -6442,7 +6455,8 @@ export function initSandboxRuntimeModular(): void {
       return false;
     }
     hold.checkedTick = transportTickCount;
-    return now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
+    hold.gaveUp ||= now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
+    return hold.gaveUp;
   };
 
   const mediaNotReadyAt = (t: number, ready = hasDataAhead): HTMLMediaElement[] =>
@@ -6581,6 +6595,15 @@ export function initSandboxRuntimeModular(): void {
           layoutKey: `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}`,
           audio: audioEl ? { el: audioEl, time: audioEl.currentTime } : null,
           readMotionBlur: readMotionBlurSummary,
+        });
+        noteTroubleTick({
+          nowMs,
+          filmTime: t,
+          playing: playing || bufferingFor.length > 0,
+          clips: mediaClipsInWindow,
+          waitingOn: bufferingFor[0],
+          heldReason,
+          soundElsewhere: (el) => webAudio.ownsElement(el) || claimedByParent(el),
         });
       }
       // During a paused Studio manual-edit drag, the draft writer owns the
@@ -6878,7 +6901,7 @@ export function initSandboxRuntimeModular(): void {
   // a not-yet-initialized helper (the 'before initialization' TDZ this fixes).
   const scrubAudio = createScrubAudio({ lease: leasePausedMedia, release: releasePausedMedia });
   registerRuntimeCleanup(scrubAudio.stop);
-  setProxyPlayingReader(() => clock.isPlaying());
+  setProxyPlayingReader(playingOrHeldForData);
   registerRuntimeCleanup(() => setProxyPlayingReader(() => false));
   state.controlBridgeHandler = installRuntimeControlBridge({
     onPlay: (playSeq) => {

@@ -17,7 +17,7 @@
   },
   "@hyperframes/gcp-cloud-run": {
     "packed": 49412,
-    "unpacked": 170124
+    "unpacked": 181497
   },
   "@hyperframes/inspector": {
     "packed": 976808,
@@ -40,8 +40,8 @@
     "unpacked": 2629863
   },
   "@hyperframes/sdk": {
-    "packed": 92000,
-    "unpacked": 328000
+    "packed": 99584,
+    "unpacked": 356286
   },
   "@hyperframes/shader-transitions": {
     "packed": 212864,

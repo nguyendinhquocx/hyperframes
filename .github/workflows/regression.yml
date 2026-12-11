@@ -82,8 +82,52 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/preflight
 
+  build-image:
+    name: Build test Docker image
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # Dockerfile.test.dockerignore excludes packages/producer/tests, so no LFS download is needed here.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        timeout-minutes: 3
+
+      - name: Set up Docker Buildx
+        uses: ./.github/actions/buildkit-builder
+
+      - name: Build and export test Docker image
+        # Normal duration is ~1.5-2 min; fail fast instead of hanging on a bad tarball.
+        timeout-minutes: 20
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: Dockerfile.test
+          tags: hyperframes-producer:test
+          outputs: type=docker,dest=${{ runner.temp }}/regression-image.tar
+          cache-from: type=gha,scope=regression-test-image
+          # Single writer on main pushes so cache exports never collide or evict the 10 GB cache.
+          cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=regression-test-image' || '' }}
+
+      - name: Compress test Docker image
+        env:
+          IMAGE_TAR: ${{ runner.temp }}/regression-image.tar
+          IMAGE_ZST: ${{ runner.temp }}/regression-image.tar.zst
+        run: |
+          command -v zstd >/dev/null || (sudo apt-get update -qq && sudo apt-get install -y -qq zstd)
+          zstd -1 -T0 --rm "${IMAGE_TAR:?}" -o "${IMAGE_ZST:?}"
+          ls -lh "${IMAGE_ZST:?}"
+
+      - name: Upload test Docker image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: regression-test-image
+          path: ${{ runner.temp }}/regression-image.tar.zst
+          compression-level: 0
+          retention-days: 1
+
   regression-shards:
-    needs: [changes, preflight]
+    needs: [changes, preflight, build-image]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60

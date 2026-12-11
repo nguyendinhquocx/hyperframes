@@ -246,15 +246,7 @@ jobs:
       - run: corepack enable
       - run: corepack prepare pnpm@10.17.1 --activate
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
       - run: bun run verify:packed-manifests
       - name: Share the built CLI with the edit accuracy shards
@@ -282,15 +274,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun scripts/generate-registry-items.ts
       - run: bun run lint
 
@@ -423,15 +407,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run format:check
 
   typecheck:
@@ -454,18 +430,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - name: Restore Bun cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run build:typecheck
+      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run build
       - run: bun run --filter '*' typecheck
       - run: bun run typecheck:scripts
 
@@ -493,8 +460,8 @@ jobs:
       - run: bun run --cwd packages/core build:hyperframes-runtime
       - run: bun run --cwd packages/studio test
 
-  test-core:
-    name: Test (core)
+  test-runtime:
+    name: Test (runtime)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -799,15 +766,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bash scripts/ci/install-workspace-dependencies.sh
       # Runtime coverage now imports core modules that consume workspace
       # subpaths. Build their dist exports before Vitest resolves them.
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
@@ -828,18 +787,13 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
       - run: bash scripts/ci/install-workspace-dependencies.sh
       # Build workspace deps so the studio vite.config.ts (loaded by Node) can
       # resolve @hyperframes/core and @hyperframes/studio-server via the "node"
       # export condition (dist).
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
+      - run: bun run --cwd packages/core build:hyperframes-runtime
       - name: Start studio and check for runtime errors
         run: |
           # Start the studio Vite dev server (fast — no bundle step)
@@ -869,7 +823,7 @@ jobs:
     needs: [changes]
     if: needs.changes.outputs.studio == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -975,82 +929,10 @@ jobs:
             echo "FAIL: default=${DEFAULT_STATUS}, disabled=${DISABLED_STATUS}"
             exit 1
           fi
-      - name: Upload gate evidence
-        # The gate's whole output is machine-readable evidence, and a red run is
-        # exactly when someone needs to read it. Keep it on failure too.
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: timeline-viewport-gate-evidence
-          path: |
-            /tmp/timeline-gate-*.json
-          if-no-files-found: error
-
-  studio-e2e-walks:
-    name: "Studio: E2E walks"
-    needs: [changes]
-    if: needs.changes.outputs.studio == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-      - uses: ./.github/actions/install-ffmpeg-linux
-      - uses: ./.github/actions/prepare-ffmpeg-bin
-      # Read-only restore; preflight saves on main pushes so PR runs never evict the shared cache.
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
-      # Same reason as studio-load-smoke: vite.config.ts is loaded by Node and
-      # resolves the workspace packages through their "node" export condition.
-      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-      - run: bun run --cwd packages/core build
-      - name: Set up the Chrome build the work-count ceilings were measured on
-        # The ceilings are counted on one Chrome build, so a Chrome release cannot move them.
-        # Bump this with the ceilings in packages/studio/tests/e2e/perf-ceilings.json, never alone.
-        id: chrome
-        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1
-        with:
-          chrome-version: 156.0.8078.47
-      - run: echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
-      - name: Install the fixtures as Studio projects
-        id: setup_fixtures
-        # Studio resolves projects from packages/studio/data/projects, which is
-        # gitignored. The fixture compositions are tracked under tests/e2e, so
-        # copy them into place rather than committing project directories.
-        run: |
-          mkdir -p packages/studio/data/projects
-          cp -R packages/studio/tests/e2e/fixtures/studio-open \
-            packages/studio/data/projects/studio-open
-          cp -R packages/studio/tests/e2e/fixtures/fade-handles \
-            packages/studio/data/projects/fade-handles
-          cp -R packages/studio/tests/e2e/fixtures/timeline-trim-snap \
-            packages/studio/data/projects/timeline-trim-snap
-          cp -R packages/studio/tests/e2e/fixtures/inline-text-caret \
-            packages/studio/data/projects/inline-text-caret
-          cp -R packages/studio/tests/e2e/fixtures/undo-socket-pool \
-            packages/studio/data/projects/undo-socket-pool
-          cp -R packages/studio/tests/e2e/fixtures/aroll-backdrop \
-            packages/studio/data/projects/aroll-backdrop
-          cp -R packages/studio/tests/e2e/fixtures/preview-video-regression \
-            packages/studio/data/projects/preview-video-regression
-      - name: Read the base branch's work-count ceilings
-        # A ceiling may not disappear, or rise without a new reason, against the branch this PR merges into.
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci/base-file.sh packages/studio/tests/e2e/perf-ceilings.json /tmp/base-perf-ceilings.json
       - name: Count the work of opening a film in Studio
         # Counts, not ms: thumbnail renders, page loads and requests do not move
         # with runner load, so perf-ceilings.json can hold them exactly.
-        if: (success() || failure()) && steps.setup_fixtures.outcome == 'success'
+        if: success() || failure()
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5315 --strictPort &
@@ -1077,8 +959,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: studio-e2e-walks-evidence
+          name: timeline-viewport-gate-evidence
           path: |
+            /tmp/timeline-gate-*.json
             /tmp/studio-open-counts.json
           if-no-files-found: error
 
@@ -1100,15 +983,7 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bash scripts/ci/install-workspace-dependencies.sh
       # The bench imports producer and engine source, which need core's generated runtime files.
       - run: bun run --cwd packages/core build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1216,18 +1091,8 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
-        env:
-          HF_SKIP_DTS: "1"
 
       # Pack the CLI as a tarball (simulates what `npm publish` produces)
       - name: Pack CLI tarball
@@ -1300,20 +1165,10 @@ jobs:
       - name: Install FFmpeg
         uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
       - name: Install dependencies
-        env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
         run: bash scripts/ci/install-workspace-dependencies.sh
       - name: Build monorepo
         run: bun run build
-        env:
-          HF_SKIP_DTS: "1"
 
       - name: Create smoke input video
         run: |

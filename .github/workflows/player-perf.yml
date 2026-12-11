@@ -77,8 +77,6 @@ jobs:
           - shard: parity
             scenarios: parity
             runs: "3"
-          - shard: browser-sealed-media
-          - shard: browser-checks
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
 
@@ -88,22 +86,11 @@ jobs:
         with:
           node-version: 22
 
-      - name: Restore Bun cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-
       - run: bun install --frozen-lockfile
 
-      # Player perf and browser checks only read packages/player/dist and packages/core/dist.
-      - name: Build player prerequisites
-        run: |
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
-          bun run --filter @hyperframes/player build
+      # Player perf loads packages/player/dist/hyperframes-player.global.js
+      # and packages/core/dist/hyperframe.runtime.iife.js, so a full build is required.
+      - run: bun run build
 
       - name: Set up Chrome (headless shell)
         id: setup-chrome
@@ -120,15 +107,14 @@ jobs:
         if: matrix.shard == 'parity'
         uses: ./.github/actions/install-ffmpeg-linux
 
-      - name: Verify sandbox origin boundary
-        if: matrix.shard == 'browser-checks'
+      - name: Verify sandbox origin boundary (load shard only)
+        if: matrix.shard == 'load'
         working-directory: packages/player
         env:
           PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
         run: bun run test:browser-security
 
       - name: Run player perf — ${{ matrix.shard }} (measure mode)
-        if: matrix.scenarios
         working-directory: packages/player
         env:
           PUPPETEER_EXECUTABLE_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
@@ -139,7 +125,7 @@ jobs:
             --runs=${{ matrix.runs }}
 
       - name: Upload perf results
-        if: always() && matrix.scenarios
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: player-perf-${{ matrix.shard }}

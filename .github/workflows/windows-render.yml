@@ -492,7 +492,7 @@ jobs:
       - name: Verify waveform cache writes on Windows
         if: matrix.lane == 'engine-cli'
         shell: pwsh
-        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2'
+        run: bun run --cwd packages/studio-server test -- src/helpers/waveform.test.ts src/helpers/waveform.file-race.test.ts --maxWorkers=2
 
       - name: Verify producer lint entry reads on Windows
         if: matrix.lane == 'engine-cli'

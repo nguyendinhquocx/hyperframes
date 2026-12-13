@@ -78,26 +78,6 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
       - uses: ./.github/actions/preflight
-      - name: Build shared test prerequisites
-        env:
-          HF_SKIP_DTS: "1"
-        run: |
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
-          bun run --filter @hyperframes/inspector build
-          tar -cf "$RUNNER_TEMP/windows-test-prereqs.tar" \
-            packages/parsers/dist \
-            packages/lint/dist \
-            packages/studio-server/dist \
-            packages/core/dist \
-            packages/core/src/generated \
-            packages/inspector/dist
-      - name: Upload shared test prerequisites
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: windows-test-prereqs
-          path: ${{ runner.temp }}/windows-test-prereqs.tar
-          retention-days: 1
 
   render-windows:
     name: Render on windows-latest
@@ -224,8 +204,6 @@ jobs:
       # exercised by this Windows render smoke test.
       - name: Build render prerequisites
         shell: pwsh
-        env:
-          HF_SKIP_DTS: "1"
         run: |
           bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
           bun run --cwd packages/core build
@@ -491,17 +469,13 @@ jobs:
         # --frozen-lockfile.
         run: bun install --frozen-lockfile --linker=hoisted
 
-      # Reuse the platform-independent JS prerequisites built once in Linux preflight
-      # instead of rebuilding parsers, lint, studio-server, core, and inspector on all 11 Windows lanes.
-      - name: Download shared test prerequisites
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: windows-test-prereqs
-          path: ${{ runner.temp }}
-
-      - name: Extract shared test prerequisites
+      # Vitest loads these workspace packages through their Node dist exports.
+      # No tested package needs the full publish build used by `bun run build`.
+      - name: Build test prerequisites
         shell: pwsh
-        run: tar -xf "$env:RUNNER_TEMP\windows-test-prereqs.tar"
+        run: |
+          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+          bun run --cwd packages/core build
 
       - name: Run Studio shard ${{ matrix.studio_shard }}
         if: matrix.studio_shard

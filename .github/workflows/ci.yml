@@ -819,7 +819,7 @@ jobs:
           kill $SERVER_PID 2>/dev/null || true
 
   studio-timeline-viewport:
-    name: "Studio: timeline viewport gate"
+    name: "Studio: timeline viewport gate (${{ matrix.arm }})"
     needs: [changes]
     if: needs.changes.outputs.studio == 'true'
     runs-on: ubuntu-latest
@@ -925,8 +925,8 @@ jobs:
             echo "- Explicitly disabled arm exit: ${DISABLED_STATUS}"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if (( DEFAULT_STATUS != 0 || DISABLED_STATUS != 0 )); then
-            echo "FAIL: default=${DEFAULT_STATUS}, disabled=${DISABLED_STATUS}"
+          if (( ARM_STATUS != 0 )); then
+            echo "FAIL: ${ARM}=${ARM_STATUS}"
             exit 1
           fi
       - name: Count the work of opening a film in Studio

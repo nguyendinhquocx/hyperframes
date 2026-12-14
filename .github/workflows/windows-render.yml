@@ -81,22 +81,18 @@ jobs:
 
   render-windows:
     name: Render on windows-latest
-    needs: changes
+    needs: [changes, preflight]
     # A skipped required check passes, so a failed change detection or preflight must fail it.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: windows-latest
     timeout-minutes: 30
-    # Reads this run's jobs to wait for the preflight's prerequisites (scripts/ci/wait-for-job.mjs).
-    permissions:
-      contents: read
-      actions: read
 
     steps:
-      - name: Require change detection
-        if: needs.changes.result != 'success'
+      - name: Require change detection and the preflight
+        if: needs.changes.result != 'success' || needs.preflight.result != 'success'
         shell: bash
         run: |
-          echo "::error::changes=${{ needs.changes.result }}; this required check cannot pass."
+          echo "::error::changes=${{ needs.changes.result }} preflight=${{ needs.preflight.result }}; this required check cannot pass."
           exit 1
 
       - name: Disable Windows Defender real-time monitoring
@@ -403,7 +399,7 @@ jobs:
   # -------------------------------------------------------------------
   test-windows-lane:
     name: "Tests on windows-latest: ${{ matrix.lane }}"
-    needs: changes
+    needs: [changes, preflight]
     if: needs.changes.outputs.code == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 20

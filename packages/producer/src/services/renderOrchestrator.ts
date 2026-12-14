@@ -1471,6 +1471,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
@@ -1554,7 +1555,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               verifyFirstSession: options.verifyFirstSession,
               prepareSession: options.prepareSession,
               onSessionUnprepared: options.onSessionUnprepared,
-              knownBrowserRssMb: attempts.length === 0 ? options.knownBrowserRssMb : undefined,
+              knownBrowserRssMb: attempt === 0 ? options.knownBrowserRssMb : undefined,
+              knownSoftwareGpuVerified:
+                attempt === 0 ? options.knownSoftwareGpuVerified : undefined,
             },
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
@@ -3329,6 +3332,7 @@ async function renderJob(
       },
     });
   } finally {
+    forgetWorkerPhases(job);
     await execution.dispose();
   }
 }
@@ -5508,6 +5512,7 @@ async function executeRenderPipeline(input: {
             gopSize: deliveryEncoder.gopSize,
             pixelFormat: preset.pixelFormat,
             imageFormat: segmentImageFormat,
+            containerExtension: videoExt,
             useGpu: job.config.useGpu === true,
             // Device-scaled: the capture buffer, not the CSS composition size.
             outputWidth: captureCompositionWidth ?? width,
@@ -5559,6 +5564,8 @@ async function executeRenderPipeline(input: {
           candidateSegments = new Set<number>();
           const check = {
             expectedHash: segmentPlanHash,
+            segmentDir,
+            containerExtension: videoExt,
             totalFrames,
             segmentFrames,
             key: manifestKey,
@@ -5566,7 +5573,7 @@ async function executeRenderPipeline(input: {
           const stored = job.config.resumeSegments ? readSegmentManifest(segmentCacheDir) : null;
           const existing =
             stored && isUsableManifest(stored, check)
-              ? adoptSegments(stored, segmentCacheDir, segmentDir)
+              ? adoptSegments(stored, segmentCacheDir, segmentDir, videoExt)
               : null;
           if (existing) {
             completedSegments = await validateCompletedSegments(existing, {
@@ -5874,6 +5881,7 @@ async function executeRenderPipeline(input: {
                 dedupPerfs,
                 observedModes,
                 knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+                knownSoftwareGpuVerified: captureCalibration?.estimate.softwareGpuVerified,
                 // The plan's forceScreenshot is per attempt (a retry forces
                 // it), so it outranks the mode resolved before the router.
                 parallelCaptureLabel: streamingPlan.forceScreenshot
@@ -6154,6 +6162,7 @@ async function executeRenderPipeline(input: {
                 dedupPerfs,
                 observedModes,
                 knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+                knownSoftwareGpuVerified: captureCalibration?.estimate.softwareGpuVerified,
                 buildCaptureOptions: buildWorkerCaptureOptions,
                 createRenderVideoFrameInjector,
                 abortSignal: executionSignal,

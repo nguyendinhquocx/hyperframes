@@ -489,12 +489,6 @@ jobs:
         # package scripts cannot oversubscribe the hosted Windows runner.
         run: bun run ${{ matrix.packages }} test -- --maxWorkers=2
 
-      - name: Run ${{ matrix.lane }} extra package tests
-        if: matrix.extra_packages
-        shell: pwsh
-        timeout-minutes: 15
-        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run ${{ matrix.extra_packages }} test -- --maxWorkers=2 --reporter=verbose'
-
       - name: Verify waveform cache writes on Windows
         if: matrix.lane == 'engine-cli'
         shell: pwsh

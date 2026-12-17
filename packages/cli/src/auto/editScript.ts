@@ -4,6 +4,7 @@ import { parse, type Token } from "acorn";
 import {
   ADDRESS_ATTRS,
   bump,
+  charRefsRead,
   emptyReach,
   LIST_ATTRS,
   LOADERS,
@@ -105,6 +106,7 @@ const HELD_CALLS = new Set([
   ...TWEEN_CALLS,
   "createElement",
   "createElementNS",
+  "interpolate",
 ]);
 const QUICK_PROPS = words(
   "x y z xPercent yPercent rotation rotate rotationX rotationY rotationZ rotateX rotateY rotateZ scale scaleX " +
@@ -319,6 +321,8 @@ function textInto(text: string, into: Reach): void {
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
   namedText(text, into);
   if ((values ? textPiece : scriptPiece)(text)) pieceInto(text, into);
+  const read = text.includes("&") ? charRefsRead(text) : text;
+  if (read !== text) textInto(read, into);
 }
 
 // What text joined in code reaches is counted apart: the page writes none of its addresses.

@@ -2,6 +2,7 @@ import { StudioFileConflictError, type StudioSaveDrainResult } from "./studioSav
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { frameFactsChanged } from "../player/lib/frameFacts";
 import { generateId } from "./generateId";
+import { textEditsToSettle } from "./openTextEdits";
 
 const STUDIO_FLUSH_PENDING_EDITS_EVENT = "hf-studio-flush-pending-edits";
 
@@ -125,7 +126,35 @@ export const studioEditPutBack = (error: unknown): boolean =>
 
 function focusedField(): HTMLElement | null {
   const active = document.activeElement;
-  return active instanceof HTMLElement && isTypingTarget(active) ? active : null;
+  if (!(active instanceof HTMLElement) || !isTypingTarget(active)) return null;
+  return active === settledField || active.closest("[data-holds-no-edit]") ? null : active;
+}
+
+let settledField: HTMLElement | null = null;
+
+function settleUntilTouched(field: HTMLElement): void {
+  settledField = field;
+  const listening = new AbortController();
+  const touched = () => {
+    settledField = null;
+    listening.abort();
+  };
+  for (const type of ["input", "keydown", "wheel", "blur"])
+    field.addEventListener(type, touched, { passive: true, signal: listening.signal });
+}
+
+const hostHasFocus = () => window.parent !== window && !document.hasFocus();
+
+function focusKeeper(field: HTMLElement): () => void {
+  const text = "selectionStart" in field ? (field as HTMLInputElement) : null;
+  const [start, end] = [text?.selectionStart ?? null, text?.selectionEnd ?? null];
+  return () => {
+    const { activeElement, body } = document;
+    if ((activeElement !== null && activeElement !== body) || hostHasFocus()) return;
+    field.focus({ preventScroll: true });
+    if (start !== null) text?.setSelectionRange(start, end);
+    if (document.activeElement === field) settleUntilTouched(field);
+  };
 }
 
 export function hasStudioPendingEdits(): boolean {
@@ -471,13 +500,6 @@ export function revertNewestStudioPendingEdit(): (() => void) | null {
   return paintBackNewestStudioPendingEdit()?.showAgain ?? null;
 }
 
-const openEdits = new Set<() => unknown>();
-
-export function settleOnDrain(settle: () => unknown): () => void {
-  openEdits.add(settle);
-  return () => openEdits.delete(settle);
-}
-
 function countEdits(
   counted: Map<Promise<unknown>, string>,
   edits: (Promise<unknown> | undefined)[],
@@ -490,24 +512,30 @@ function countEdits(
 
 export async function flushStudioPendingEdits({
   onlyCurrent = false,
+  leaveTextEditsOpen = false,
 } = {}): Promise<StudioPendingEditsDrainResult> {
   const callersEdit = editing;
   const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
   const insideEdit = callersEdit !== null;
   const all = !onlyCurrent && !insideEdit;
-  if (all && startingEdits.size) await heldEditsStarted();
   const counted = new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
+  if (all && startingEdits.size) {
+    await heldEditsStarted();
+    countEdits(counted, [...pendingEdits.keys()]);
+  }
   const active = focusedField();
   if (active) {
+    const giveBackFocus = onlyCurrent ? null : focusKeeper(active);
     startEdit(() => void active.blur());
     // ponytail: keep blur commits, then cross one task so effects the blur runs can add their listener.
     await Promise.resolve();
     await waitForPostBlurEffects();
+    giveBackFocus?.();
     if (!insideEdit) {
       for (const [promise, edit] of othersPending()) counted.set(promise, edit.editId);
     }
   }
-  const started = [...openEdits].map((settle) => startEdit(settle));
+  const started = textEditsToSettle(leaveTextEditsOpen).map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
   dispatchFlush(detail);
   countEdits(counted, [...started, ...detail.promises]);
@@ -520,16 +548,17 @@ export async function flushStudioPendingEdits({
       .map(([promise]) => promise)
       .filter((promise) => !(onlyCurrent || insideEdit) || counted.has(promise));
   const drained = await drainEdits([...detail.promises, ...counted.keys()], waiting, [...named]);
-  return all ? flushedWithLaterStarts(drained) : drained;
+  return all ? flushedWithLaterStarts(drained, leaveTextEditsOpen) : drained;
 }
 
 async function flushedWithLaterStarts(
   drained: StudioPendingEditsDrainResult,
+  leaveTextEditsOpen: boolean,
 ): Promise<StudioPendingEditsDrainResult> {
   const begun = startingEdits.size + pendingEdits.size;
   const unsaved = drained.status !== "clean" && !studioEditPutBack(drained.error);
   if (unsaved || !begun) return drained;
-  const later = await flushStudioPendingEdits();
+  const later = await flushStudioPendingEdits({ leaveTextEditsOpen });
   if (later.status === "clean" && drained.status !== "clean") return drained;
   return { ...later, editIds: [...drained.editIds, ...later.editIds] };
 }

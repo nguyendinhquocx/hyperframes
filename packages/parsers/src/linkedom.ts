@@ -1,5 +1,6 @@
 // The one linkedom entry point: linkedom wrote <title>/<textarea> text raw, so "</title>" closed it on save.
 import { decodeHTML, decodeHTMLAttribute } from "entities/decode";
+import { Parser } from "htmlparser2";
 import {
   Attr,
   Comment,
@@ -78,13 +79,22 @@ const writeComment = (comment: globalThis.Comment) =>
   `<!--${comment.data.replace(/^-?>|--!?>/g, (end) => `${end.slice(0, -1)}&gt;`)}-->`;
 
 /** Markup set on an element is read like a page's. outerHTML and insertAdjacentHTML set it here, on a loose element. */
+const isContent = ({ nodeType }: Node): boolean => nodeType !== 10; // a doctype, which linkedom cannot move
+
 function readMarkupSetOnElements(): void {
   const native = Object.getOwnPropertyDescriptor(LinkedomElement.prototype, "innerHTML")!;
   Object.defineProperty(LinkedomElement.prototype, "innerHTML", {
     ...native,
     set(this: Element, html: string) {
-      native.set!.call(this, html);
-      if (xmlDocuments.has(this.ownerDocument)) return;
+      const isXml = xmlDocuments.has(this.ownerDocument);
+      const drawing = isXml ? null : drawingAround(this);
+      if (drawing) {
+        const read = this.ownerDocument.createElement("div");
+        native.set!.call(read, `<${drawing}>${html}`);
+        const [wrapper, ...rest] = Array.from(read.childNodes).filter(isContent);
+        this.replaceChildren(...Array.from(wrapper!.childNodes), ...rest);
+      } else native.set!.call(this, html);
+      if (isXml) return;
       keepForeignText(this, String(html));
       readForeignText(this, String(html));
     },
@@ -114,6 +124,29 @@ function closeEmptyOnWrite(): void {
       return open ? withEndTag : toString;
     },
   });
+}
+
+interface Reader {
+  htmlMode: boolean;
+  tagname: string;
+  stack: string[];
+  foreignContext: boolean[];
+  onselfclosingtag(end: number): void;
+}
+
+// htmlparser2 loses count of open drawings at "<desc />" and stray end tags, so the open elements answer for it.
+function closeSelfClosedOnRead(): void {
+  const reader = Parser.prototype as unknown as Reader;
+  const native = reader.onselfclosingtag;
+  reader.onselfclosingtag = function (this: Reader, end) {
+    if (this.htmlMode) {
+      const around = this.stack
+        .slice(1)
+        .find((name) => FOREIGN.has(name) || HTML_TO_HTMLPARSER2.has(name));
+      this.foreignContext = [FOREIGN.has(this.tagname) || FOREIGN.has(around ?? "")];
+    }
+    native.call(this, end);
+  };
 }
 
 function writeBackAsRead<T extends { prototype: object }>(
@@ -154,6 +187,7 @@ function escapeTextOnWrite(): void {
   }
   readMarkupSetOnElements();
   closeEmptyOnWrite();
+  closeSelfClosedOnRead();
   writeBackAsRead(Text, writeText);
   writeBackAsRead(Comment, writeComment);
   writeBackAsRead(Attr, writeAttribute);
@@ -189,6 +223,19 @@ export class HtmlReadUnlikeBrowserError extends Error {
     );
     this.name = "HtmlReadUnlikeBrowserError";
   }
+}
+
+function drawingAround(element: Element): string | null {
+  for (let up: Element | null = element; up; up = up.parentElement) {
+    const name = up.localName.toLowerCase();
+    if (HTML_TO_HTMLPARSER2.has(name)) return null;
+    if (FOREIGN.has(name)) return name;
+  }
+  return null;
+}
+
+export function holderUnder(parent: Element): Element {
+  return parent.ownerDocument.createElement(drawingAround(parent) ?? "div");
 }
 
 function insideForeign(node: Node, backToHtml = BACK_TO_HTML): boolean {
@@ -244,7 +291,10 @@ function readForeignText(root: Document | Element, html: string): void {
   const inDrawing = "localName" in root && (FOREIGN.has(root.localName) || insideForeign(root));
   if (!inDrawing && !/<(?:svg|math)[\s/>]/i.test(html)) return;
   let element = root.firstElementChild;
-  for (; element; element = nextInDocumentOrder(element, root)) holdAsRead(element);
+  for (; element; element = nextInDocumentOrder(element, root)) {
+    if ("localName" in root && restoreSvgTitle(element)) continue;
+    holdAsRead(element);
+  }
 }
 
 function readSimpleSvgTitle(title: Element): boolean {
@@ -272,15 +322,18 @@ function restoreTitleComments(title: Element): void {
   }
 }
 
-function readAsTextUnlikeBrowser(element: Element): boolean {
-  const name = element.localName.toLowerCase();
-  if (
-    name === "title" &&
+function restoreSvgTitle(element: Element): boolean {
+  return (
+    element.localName.toLowerCase() === "title" &&
     element instanceof SVGElement &&
     insideForeign(element) &&
     readSimpleSvgTitle(element)
-  )
-    return false;
+  );
+}
+
+function readAsTextUnlikeBrowser(element: Element): boolean {
+  const name = element.localName.toLowerCase();
+  if (restoreSvgTitle(element)) return false;
   if (TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER.has(name))
     return new RegExp(`</${name}[\\t\\n\\f\\r />]`, "i").test(element.innerHTML);
   return (
@@ -363,6 +416,20 @@ function addMissingTags(html: Element, head: Element, body: Element): void {
   if (!body.parentNode) head.after(body);
 }
 
+export const isEmptyTag = (element: Element | null, name: string): element is Element =>
+  element?.localName === name &&
+  !element.firstChild &&
+  element.getAttributeNames().every((attribute) => attribute === "data-hf-id");
+
+function dropEmptyPairOfAnEarlierSave(root: Element): void {
+  for (const body of childrenNamed(root, "body")) {
+    const head = body.previousElementSibling;
+    if (!isEmptyTag(body, "body") || !isEmptyTag(head, "head")) continue;
+    head.remove();
+    body.remove();
+  }
+}
+
 /** linkedom takes <head> only as the page's first element and <body> only right after it. Otherwise reading
  * document.body puts an empty pair inside whatever stands first, often the composition root, and a save keeps it. */
 function settleHeadAndBody(document: Document): void {
@@ -387,6 +454,11 @@ function settleHeadAndBody(document: Document): void {
 
 function readAsBrowser(document: Document, html: string): void {
   settleHeadAndBody(document);
+  if (/<body[^<>]*><\/body/i.test(html))
+    for (const root of document.querySelectorAll(
+      "[data-composition-id]:not(html), html:root > head > template, html:root > body > template",
+    ))
+      dropEmptyPairOfAnEarlierSave(root);
   keepForeignText(document, html);
   if (readsUnlikeBrowser(document, html)) throw new HtmlReadUnlikeBrowserError();
   readForeignText(document, html);

@@ -21,7 +21,12 @@ vi.mock("../telemetry/events.js", () => ({
 }));
 
 import { contrastRatio, parseColorRGBA } from "./contrast-bg.js";
-import { createCheckCommand, parseCheckRange, parseSafeZone } from "./check.js";
+import {
+  createCheckCommand,
+  parseCheckRange,
+  parseSafeZone,
+  resolveCheckProject,
+} from "./check.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
 import { LINUX_ARM_BROWSER_STEPS } from "../utils/errorMessage.js";
 import { readConfig } from "../telemetry/config.js";
@@ -2488,6 +2493,32 @@ describe("check pipeline", () => {
     });
   });
 
+  it("warns when a motion sidecar sits next to a sub-composition", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-check-nested-motion-"));
+    try {
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      mkdirSync(join(dir, "compositions"));
+      writeFileSync(
+        join(dir, "compositions", "scene-b.motion.json"),
+        JSON.stringify({ assertions: [{ kind: "appearsBy", selector: "#x", bySec: 1 }] }),
+      );
+      const { deps } = dependencies(fakeDriver());
+
+      const report = await runCheckPipeline(
+        { dir, name: "nested-motion", indexPath: join(dir, "index.html") },
+        DEFAULT_CHECK_OPTIONS,
+        deps,
+      );
+
+      const warning = report.motion.findings.find((f) => f.code === "motion_spec_ignored");
+      expect(warning?.severity).toBe("warning");
+      expect(warning?.message).toContain("compositions/scene-b.motion.json");
+      expect(report.motion.warningCount).toBeGreaterThanOrEqual(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("marks browserSkipped true when the linter itself crashes", async () => {
     const { deps } = dependencies(fakeDriver());
     deps.lintProject = vi.fn(async () => {
@@ -4947,7 +4978,7 @@ describe("check cache", () => {
     writeFileSync(join(dir, "index.html"), "<html>one</html>");
     const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
     const command = createCheckCommand({
-      resolveProject: () => ({ dir, name: "p", indexPath: join(dir, "index.html") }),
+      resolveProject: (arg) => resolveCheckProject(arg ?? dir),
       runPipeline,
       prepareMedia: vi.fn(async () => []),
       withMeta: (value) => value,
@@ -4967,6 +4998,15 @@ describe("check cache", () => {
     await run();
     await run();
     expect(runPipeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a selected index page separate from a directory's motion checks", async () => {
+    const { dir, runPipeline, run } = setup(reportWithFindings());
+    writeFileSync(join(dir, "film.motion.json"), "{}");
+    await run();
+    await run(join(dir, "index.html"));
+    await run(join(dir, "index.html"));
+    expect(runPipeline).toHaveBeenCalledTimes(2);
   });
 
   it("re-runs after one byte of the composition changes", async () => {
@@ -5242,4 +5282,19 @@ describe("final resting frame layout sampling", () => {
       ["text_occluded", "info"],
     ]);
   });
+});
+
+it("names the selected entry in root findings and keeps nested scene paths", async () => {
+  const { deps } = dependencies(fakeDriver({}), {
+    runtime: [{ ...runtimeError(), sourceFile: "index.html" }, runtimeError()],
+  });
+  const report = await runCheckPipeline(
+    { ...PROJECT, indexPath: "/project/portrait.html" },
+    DEFAULT_CHECK_OPTIONS,
+    deps,
+  );
+  expect(report.runtime.findings.map((finding) => finding.sourceFile)).toEqual([
+    "portrait.html",
+    "compositions/scene.html",
+  ]);
 });

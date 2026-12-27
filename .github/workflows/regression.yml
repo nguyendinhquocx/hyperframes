@@ -97,7 +97,17 @@ jobs:
       - name: Checkout (with LFS)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          lfs: true
+          name: regression-fixtures-${{ needs.prepare-fixtures.outputs.attempt }}
+          path: ${{ runner.temp }}
+
+      - name: Verify and extract regression fixtures
+        env:
+          FIXTURES_SHA256: ${{ needs.prepare-fixtures.outputs.sha256 }}
+        run: |
+          : "${FIXTURES_SHA256:?missing fixture digest}"
+          archive="$RUNNER_TEMP/regression-fixtures.tar"
+          printf '%s  %s\n' "$FIXTURES_SHA256" "$archive" | sha256sum --check --strict
+          tar -xf "$archive"
 
       - name: Validate LFS files
         run: |

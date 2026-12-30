@@ -218,8 +218,8 @@ jobs:
         with:
           context: .
           file: packages/gcp-cloud-run/Dockerfile
-          load: true
-          tags: gcp-cloud-run:ci
+          target: beginframe-contract
+          push: false
           cache-from: type=gha,scope=gcp-beginframe-contract
           cache-to: type=gha,mode=max,scope=gcp-beginframe-contract
 

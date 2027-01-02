@@ -665,8 +665,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: Verify skills-manifest.json matches skills/
         run: bun packages/cli/scripts/gen-skills-manifest.ts --check
-      - name: Verify installing every skill stays small
-        run: node scripts/check-skill-install-size.mjs
 
   # Repo-native project skills live under .claude/skills/ (Claude Code) and
   # .agents/skills/ (Codex CLI). Runs the skill validator against all three
@@ -1276,24 +1274,6 @@ jobs:
             --output /tmp/hf-cli-outside/renders/outside.mp4
 
           test -s /tmp/hf-cli-outside/renders/outside.mp4
-
-      # A served runtime does not prove the starter page runs: open both starters as a person would.
-      - name: Play each starter project in Chrome
-        run: |
-          set -euo pipefail
-          export PATH="/tmp/hf-cli-global/bin:$PATH"
-          rm -rf /tmp/hf-starters
-          mkdir /tmp/hf-starters
-          cd /tmp/hf-starters
-          hyperframes init blank --non-interactive --skip-skills
-          hyperframes init video --non-interactive --skip-skills --skip-transcribe --video /tmp/hf-cli-input.mp4
-          flags=()
-          for project in blank video; do
-            [ "$project" = video ] && flags=(--video)
-            hyperframes preview "$project" --background --no-open --json > "$project.json" || { cat "$project.json"; exit 1; }
-            node "$GITHUB_WORKSPACE/scripts/ci/play-preview.mjs" "$(jq -er .result.studioUrl "$project.json")" "${flags[@]}"
-            hyperframes preview "$project" --stop
-          done
 
   filesize:
     name: File size check

@@ -68,6 +68,7 @@ export { MAX_OPEN_MEDIA_RANGE_BYTES, openRangeEnd } from "./helpers/mediaRange.j
 export {
   consumeFileWriteReceipt,
   identifyFileWrite,
+  onFileWritten,
   fileContentVersion,
   DELETED_VERSION,
   settledFileTag,

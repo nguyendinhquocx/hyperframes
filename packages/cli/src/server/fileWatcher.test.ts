@@ -1,5 +1,8 @@
 import { EventEmitter } from "node:events";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 type ListedProjectFile = { path: string; size: number; mtimeMs: number; ctimeMs: number };
 type WatchCallback = (eventType: string, filename: string | Buffer | null) => void;
@@ -28,10 +31,15 @@ vi.mock("node:fs", async (importOriginal) => {
   };
 });
 
+const writeListeners = new Set<(absPath: string) => void>();
 const listProjectFilesAsync = vi.fn(async (): Promise<ListedProjectFile[]> => []);
 vi.mock("@hyperframes/studio-server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/studio-server")>()),
   listProjectFilesAsync: () => listProjectFilesAsync(),
+  onFileWritten: (listener: (absPath: string) => void) => {
+    writeListeners.add(listener);
+    return () => writeListeners.delete(listener);
+  },
 }));
 
 const { shouldWatchProjectFile, createProjectWatcher } = await import("./fileWatcher.js");
@@ -200,8 +208,8 @@ describe("createProjectWatcher", () => {
     it("reports a save dropped while the project is first listed", async () => {
       const startedAt = Date.now();
       const files = [
-        file("saved.html", startedAt + 5),
         file("saved-by-a-slow-clock.html", startedAt - 1500),
+        file("saved.html", startedAt + 5),
         file("untouched.html", startedAt - 5000),
       ];
       listProjectFilesAsync.mockResolvedValue(files);
@@ -211,11 +219,7 @@ describe("createProjectWatcher", () => {
 
       dropNotices();
       await vi.advanceTimersByTimeAsync(1000);
-      expect(listener.mock.calls.flat().sort()).toEqual([
-        ".",
-        "saved-by-a-slow-clock.html",
-        "saved.html",
-      ]);
+      expect(listener.mock.calls.flat()).toEqual(["saved.html", "saved-by-a-slow-clock.html", "."]);
       projectWatcher.close();
     });
 
@@ -275,7 +279,73 @@ describe("createProjectWatcher", () => {
 
       dropNotices();
       await vi.advanceTimersByTimeAsync(1000);
-      expect(listener.mock.calls.flat()).toEqual([".", "saved.html"]);
+      expect(listener.mock.calls.flat()).toEqual(["saved.html", "."]);
+      projectWatcher.close();
+    });
+
+    it("reports the preview's own second save with the next flush when its notice was dropped", async () => {
+      listProjectFilesAsync.mockResolvedValue([]);
+      const projectWatcher = createProjectWatcher("/fake/project/dir");
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+      const save = (path: string) => {
+        for (const hear of writeListeners) hear(`/fake/project/${path}`);
+      };
+
+      save("dir/one.css");
+      await vi.advanceTimersByTimeAsync(31);
+      expect(listener).toHaveBeenCalledExactlyOnceWith("one.css");
+      save("dir/two.css");
+      dropNotices();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(listener.mock.calls.flat()).toContain("two.css");
+
+      listener.mockClear();
+      save("another project/x.css");
+      await vi.advanceTimersByTimeAsync(1000);
+      projectWatcher.close();
+      save("dir/three.css");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener.mock.calls.flat()).not.toContain("three.css");
+      expect(listener.mock.calls.flat().join()).not.toContain("x.css");
+    });
+
+    it("reports the preview's own save once when its notice comes after the report, and a later write again", async () => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "hf-own-saves-")));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const projectWatcher = createProjectWatcher(dir);
+      const listener = vi.fn();
+      projectWatcher.addListener(listener);
+      const paths = ["a.html", "b.html"];
+      for (const path of paths) {
+        writeFileSync(join(dir, path), "saved");
+        for (const hear of writeListeners) hear(join(dir, path));
+      }
+      await vi.advanceTimersByTimeAsync(31);
+      for (const path of paths) mockWatcher.emit("change", "change", path);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener.mock.calls.flat()).toEqual(paths);
+
+      writeFileSync(join(dir, "a.html"), "another program's");
+      mockWatcher.emit("change", "change", "a.html");
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(listener.mock.calls.flat()).toEqual([...paths, "a.html"]);
+
+      listener.mockClear();
+      const removed = async (own: boolean) => {
+        rmSync(join(dir, "b.html"));
+        if (own) for (const hear of writeListeners) hear(join(dir, "b.html"));
+        await vi.advanceTimersByTimeAsync(1000);
+        mockWatcher.emit("change", "rename", "b.html");
+        await vi.advanceTimersByTimeAsync(1000);
+      };
+      await removed(true);
+      expect(listener.mock.calls.flat()).toEqual(["b.html"]);
+      writeFileSync(join(dir, "b.html"), "another program's");
+      mockWatcher.emit("change", "rename", "b.html");
+      await vi.advanceTimersByTimeAsync(1000);
+      await removed(false);
+      expect(listener.mock.calls.flat()).toEqual(["b.html", "b.html", "b.html"]);
       projectWatcher.close();
     });
 

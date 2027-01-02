@@ -7,11 +7,16 @@ import {
   readFileSync,
   realpathSync,
 } from "node:fs";
-import { readdir, rmdir } from "node:fs/promises";
+import { lstat, readdir, rmdir } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { unchangedFile } from "@hyperframes/core/file-id";
 import { canNameFiles, fileNames } from "../helpers/fileReferences.js";
-import { DELETED_VERSION, hashVersion, recordFileWriteReceipt } from "../helpers/fileVersion.js";
+import {
+  DELETED_VERSION,
+  hashVersion,
+  recordFileWriteReceipt,
+  tellFileWritten,
+} from "../helpers/fileVersion.js";
 import { missingAsUndefined } from "../helpers/safePath.js";
 import { hashFile, type BlobStore } from "./blobStore.js";
 import { assertStillWithin, folderWithin, removeWithin } from "./containedPath.js";
@@ -71,13 +76,13 @@ function fileLeftIn(dir: string, at: string, deleted: ReadonlySet<string>): stri
 }
 
 /** What took a removed path's place, dating its removal: an entry at the path, or a file at a folder above it. */
-export function standingAt(dir: string, path: string): { at: string; stat: Stats } | undefined;
-export function standingAt(
+function standingAt(dir: string, path: string): { at: string; stat: Stats } | undefined;
+function standingAt(
   dir: string,
   path: string,
   exact: true,
 ): { at: string; stat: BigIntStats } | undefined;
-export function standingAt(
+function standingAt(
   dir: string,
   path: string,
   exact = false,
@@ -88,6 +93,18 @@ export function standingAt(
     const stat = lstatSync(join(dir, at), { throwIfNoEntry: false, bigint: exact });
     if (!stat) return undefined;
     if (at === path || !stat.isDirectory()) return { at, stat };
+  }
+  return undefined;
+}
+
+export async function standingOff(dir: string, path: string): Promise<Stats | undefined> {
+  const parts = path.split("/");
+  for (let depth = 1; depth <= parts.length; depth += 1) {
+    const stat = await lstat(join(dir, ...parts.slice(0, depth))).catch((error: unknown) => {
+      if (isMissingFolder(error)) return undefined;
+      throw error;
+    });
+    if (!stat || depth === parts.length || !stat.isDirectory()) return stat;
   }
   return undefined;
 }
@@ -221,8 +238,10 @@ export async function writeStep(
 ): Promise<void> {
   const written: Written[] = [];
   try {
-    for (const change of changes)
+    for (const change of changes) {
       written.push({ change, left: await writeChange(history, change) });
+      tellWritten(history, change.path);
+    }
     await assertStillWritten(history, written);
   } catch (error) {
     await putBack(history, written);
@@ -253,9 +272,12 @@ export async function putBack(
     const { path, before, after } = change;
     try {
       if (after === null) leaveReceipt(history, path, before);
-      if (after === null && before && (await history.blobs.moveBack(before, history.dir, path)))
+      if (after === null && before && (await history.blobs.moveBack(before, history.dir, path))) {
+        tellWritten(history, path);
         continue;
+      }
       await writeChange(history, { path, before: after, after: before });
+      tellWritten(history, path);
       if (before) await history.blobs.release([[before, path]]);
     } catch (error) {
       if (!(error instanceof ChangedMeanwhileError)) history.options.onError?.(error);
@@ -266,7 +288,11 @@ export async function putBack(
 function leaveReceipt({ dir, writeToken }: StepHost, path: string, after: string | null): void {
   if (!writeToken) return;
   const version = after === null ? DELETED_VERSION : hashVersion(after);
-  recordFileWriteReceipt(join(dir, path), { path, version, writeToken });
+  recordFileWriteReceipt(join(dir, path), { path, version, writeToken, isStillToCome: true });
+}
+
+function tellWritten({ dir, writeToken }: StepHost, path: string): void {
+  if (writeToken) tellFileWritten(join(dir, path));
 }
 
 /** Reads and copies under the own name, renames last: an app that ends meanwhile leaves the file in its place. */

@@ -22,6 +22,7 @@ type OverwriteListener = (
 const RECEIPT_TTL_MS = 10_000;
 const receipts = new Map<string, StoredReceipt[]>();
 const overwriteListeners = new Set<OverwriteListener>();
+const writeListeners = new Set<(absPath: string) => void>();
 
 /** Strong content version used as both the JSON version and HTTP ETag. */
 export function fileContentVersion(content: string | Uint8Array): string {
@@ -69,6 +70,17 @@ export function onFileOverwritten(listener: OverwriteListener): () => void {
   return () => overwriteListeners.delete(listener);
 }
 
+/** Hears the real path of each file an API write left on disk, its receipt kept and its bytes in place. */
+export function onFileWritten(listener: (absPath: string) => void): () => void {
+  writeListeners.add(listener);
+  return () => writeListeners.delete(listener);
+}
+
+export function tellFileWritten(filePath: string): void {
+  const absPath = realFilePath(filePath);
+  for (const listener of writeListeners) listener(absPath);
+}
+
 export function recordFileWriteReceipt(
   filePath: string,
   {
@@ -76,8 +88,10 @@ export function recordFileWriteReceipt(
     path,
     version,
     writeToken,
+    isStillToCome = false,
   }: Omit<FileWriteReceipt, "from"> & {
     overwrote?: string | Uint8Array;
+    isStillToCome?: boolean;
   },
 ): void {
   const receipt = { path, version, writeToken };
@@ -96,6 +110,7 @@ export function recordFileWriteReceipt(
     ...(receipts.get(absPath) ?? []),
     { ...receipt, ...(from && { from }), recordedAt: now },
   ]);
+  if (!isStillToCome) tellFileWritten(absPath);
 }
 
 export function clearFileWriteReceipt(filePath: string, version: string, writeToken: string): void {

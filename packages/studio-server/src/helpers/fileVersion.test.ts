@@ -6,6 +6,7 @@ import {
   DELETED_VERSION,
   identifyFileWrite,
   fileContentVersion,
+  onFileWritten,
   recordFileWriteReceipt,
   resetFileWriteReceipts,
   settledFileTag,
@@ -69,6 +70,16 @@ describe("file versions and write receipts", () => {
       }
     },
   );
+
+  it("tells who listens of each write once its receipt is there, until they stop", () => {
+    const heard: unknown[] = [];
+    const stop = onFileWritten((path) => heard.push([path, identifyFileWrite(path, "v1")]));
+    const receipt = { path: "a.css", version: "v1", writeToken: "token" };
+    recordFileWriteReceipt("/project/a.css", receipt);
+    stop();
+    recordFileWriteReceipt("/project/b.css", receipt);
+    expect(heard).toEqual([["/project/a.css", receipt]]);
+  });
 
   it("stops recognising a write once the receipt TTL has passed", () => {
     vi.useFakeTimers();

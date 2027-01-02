@@ -1,10 +1,12 @@
 import { existsSync, lstatSync, readdirSync, watch, type Dirent, type FSWatcher } from "node:fs";
-import { basename, dirname, join, normalize, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { isAtomicTempPath } from "@hyperframes/core/atomic-file";
+import { realFilePath } from "@hyperframes/core/safe-path";
 import { isProjectIgnoredDir } from "@hyperframes/core/project-folders";
 import {
   affectsProjectSignature,
   listProjectFilesAsync,
+  onFileWritten,
   STUDIO_SIGNATURE_MANIFEST_PATHS,
 } from "@hyperframes/studio-server";
 
@@ -43,6 +45,7 @@ const stampOf = (stat: { ctimeMs: number; mtimeMs: number; size: number }) =>
 function trackReportedFiles(projectDir: string) {
   const startedAt = Date.now();
   const reported = new Map<string, string>();
+  const ownSaves = new Map<string, string | null>();
   let deletionsUnnamedUntil = Number.POSITIVE_INFINITY;
   let unlistedFileMayBeGone = false;
   const listed = listProjectFilesAsync(projectDir).then((files) => {
@@ -57,7 +60,11 @@ function trackReportedFiles(projectDir: string) {
     noteDropped() {
       if (Date.now() < deletionsUnnamedUntil) unlistedFileMayBeGone = true;
     },
-    note(path: string) {
+    noteOwnSave(path: string) {
+      ownSaves.set(path, null);
+    },
+    /** False for a second report of the same own save: Studio would reload on its own edit. */
+    note(path: string): boolean {
       let stamp = "";
       try {
         stamp = stampOf(lstatSync(join(projectDir, path)));
@@ -65,11 +72,19 @@ function trackReportedFiles(projectDir: string) {
         // Gone, or held by another program: the next look reports it if it is there.
       }
       reported.set(path, stamp);
+      const state = stamp || (existsSync(join(projectDir, path)) ? "" : "gone");
+      const ownSave = ownSaves.get(path);
+      if (state && ownSave === state) return false;
+      if (state && ownSave === null) ownSaves.set(path, state);
+      else ownSaves.delete(path);
+      return true;
     },
     async unreported(): Promise<string[]> {
       await listed;
-      const now = await listProjectFilesAsync(projectDir);
-      const files = new Map(now.map((file) => [normalize(file.path), stampOf(file)]));
+      const newestFirst = (await listProjectFilesAsync(projectDir)).sort(
+        (a, b) => b.ctimeMs - a.ctimeMs,
+      );
+      const files = new Map(newestFirst.map((file) => [normalize(file.path), stampOf(file)]));
       const changed = [...files].filter(([path, stamp]) => reported.get(path) !== stamp);
       const gone = [...reported].filter(
         ([path, stamp]) => stamp && !files.has(path) && !existsSync(join(projectDir, path)),
@@ -78,7 +93,7 @@ function trackReportedFiles(projectDir: string) {
       if (!unlistedFileMayBeGone) return paths;
       unlistedFileMayBeGone = false;
       deletionsUnnamedUntil = 0;
-      return [".", ...paths];
+      return [...paths, "."];
     },
   };
 }
@@ -189,7 +204,7 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
     debounceTimer = null;
     lastFlushAt = Date.now();
     for (const changedPath of changedPaths) {
-      files?.note(changedPath);
+      if (files?.note(changedPath) === false) continue;
       for (const fn of listeners) fn(changedPath);
     }
     if (!files || !dropped || looking) return;
@@ -207,28 +222,34 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
     debounceTimer = setTimeout(flush, Math.max(QUIET_MS, lastFlushAt + BURST_MS - Date.now()));
   };
 
+  const onChange = (relativePath: string) => {
+    // Studio's two manifests affect the signature despite the .hyperframes exclusion.
+    // Admit them here; the reload listener still applies its own filter.
+    if (
+      !shouldWatchProjectFile(relativePath) &&
+      !affectsProjectSignature(projectDir, join(projectDir, relativePath))
+    ) {
+      return;
+    }
+    pendingPaths.add(relativePath);
+    scheduleFlush();
+  };
+  const stopHearingOwnSaves = files
+    ? onFileWritten((absPath) => {
+        const path = relative(realFilePath(projectDir), absPath);
+        if (path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path)) return;
+        files.noteOwnSave(path);
+        onChange(path);
+      })
+    : null;
+
   try {
-    closeTree = watchProjectTree(
-      projectDir,
-      (relativePath) => {
-        // Studio's two manifests affect the signature despite the .hyperframes exclusion.
-        // Admit them here; the reload listener still applies its own filter.
-        if (
-          !shouldWatchProjectFile(relativePath) &&
-          !affectsProjectSignature(projectDir, join(projectDir, relativePath))
-        ) {
-          return;
-        }
-        pendingPaths.add(relativePath);
-        scheduleFlush();
-      },
-      () => {
-        dropped = true;
-        files?.noteDropped();
-        // A flood keeps sending these, so they never push back a save already waiting.
-        if (!debounceTimer) scheduleFlush();
-      },
-    );
+    closeTree = watchProjectTree(projectDir, onChange, () => {
+      dropped = true;
+      files?.noteDropped();
+      // A flood keeps sending these, so they never push back a save already waiting.
+      if (!debounceTimer) scheduleFlush();
+    });
   } catch {
     // fs.watch may fail on some platforms — degrade gracefully (no auto-refresh)
   }
@@ -241,6 +262,7 @@ export function createProjectWatcher(projectDir: string): ProjectWatcher {
       listeners.delete(fn);
     },
     close() {
+      stopHearingOwnSaves?.();
       if (debounceTimer) clearTimeout(debounceTimer);
       pendingPaths.clear();
       closeTree?.();
